@@ -2185,6 +2185,10 @@
       return false;
     }
 
+    if (isLikelyStructuredArbiterOutput(text)) {
+      return true;
+    }
+
     const parsed = extractJsonObjectFromText(text);
     if (isCheckpointLikeObject(parsed) || isCheckpointOnlyWrapper(parsed)) {
       return true;
@@ -2195,6 +2199,26 @@
       /"currentTask"\s*:/.test(text) &&
       /"validatedDecisions"\s*:/.test(text)
     );
+  }
+
+  function isLikelyStructuredArbiterOutput(value) {
+    const text = unwrapFencedBlock(value);
+
+    return Boolean(
+      text &&
+        (
+          /"answerToUser"\s*:/.test(text) ||
+          /"checkpoint"\s*:/.test(text) ||
+          /"validatedDecisions"\s*:/.test(text)
+        )
+    );
+  }
+
+  function unwrapFencedBlock(value) {
+    const text = normalizeContent(value).trim();
+    const fenced = text.match(/^```(?:json)?\s*([\s\S]*?)(?:```)?\s*$/i);
+
+    return fenced ? fenced[1].trim() : text;
   }
 
   function extractJsonObjectFromText(value) {

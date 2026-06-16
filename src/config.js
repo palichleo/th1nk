@@ -45,13 +45,13 @@ const CONFIG = {
   ollamaOptions: {
     slave: {
       temperature: 0.8,
-      num_ctx: 4096,
-      num_predict: 600
+      num_ctx: 4097,
+      num_predict: 1200
     },
     arbiter: {
       temperature: 0.3,
-      num_ctx: 32768,
-      num_predict: 1000
+      num_ctx: 131072,
+      num_predict: 3600
     }
   },
 

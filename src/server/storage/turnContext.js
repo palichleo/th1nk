@@ -88,12 +88,12 @@ function parseArbiterDecision(content, { arbiter, runId, turn } = {}) {
   const rawCheckpoint = getParsedCheckpoint(parsed);
   const explicitAnswer = isCheckpointOnlyObject(parsed)
     ? ""
-    : normalizeContent(parsed?.answerToUser).trim();
+    : normalizeAnswerValue(parsed?.answerToUser);
   const answerToUser = sanitizeAnswerToUser(
     explicitAnswer ||
       extractMarkdownSection(content, "Réponse utilisateur") ||
       extractMarkdownSection(content, "Reponse utilisateur") ||
-      (parsed ? "" : normalizeContent(content).trim()),
+      (parsed ? "" : extractFreeformAnswer(content)),
     { turn }
   ) || createFallbackAnswerToUser({ turn });
   const checkpointId = normalizeText(rawCheckpoint.checkpointId) ||
@@ -146,7 +146,7 @@ function getParsedCheckpoint(parsed) {
 function sanitizeAnswerToUser(answer, { turn } = {}) {
   const text = normalizeContent(answer).trim();
 
-  if (!text || isInternalStateText(text)) {
+  if (!text || isInternalStateText(text) || isLikelyStructuredArbiterOutput(text)) {
     return "";
   }
 
@@ -207,7 +207,7 @@ function isCheckpointOnlyObject(value) {
   }
 
   if (value.checkpoint && typeof value.checkpoint === "object") {
-    return !normalizeContent(value.answerToUser).trim();
+    return !normalizeAnswerValue(value.answerToUser);
   }
 
   return isCheckpointObject(value);
@@ -239,6 +239,10 @@ function isInternalStateText(value) {
     return false;
   }
 
+  if (isLikelyStructuredArbiterOutput(text)) {
+    return true;
+  }
+
   const parsed = extractJsonObject(text);
   if (isCheckpointObject(parsed) || isCheckpointOnlyObject(parsed)) {
     return true;
@@ -249,6 +253,51 @@ function isInternalStateText(value) {
     /"currentTask"\s*:/.test(text) &&
     /"validatedDecisions"\s*:/.test(text)
   );
+}
+
+function normalizeAnswerValue(value) {
+  if (typeof value === "string") {
+    return value.trim();
+  }
+
+  if (Array.isArray(value)) {
+    return value.map(normalizeAnswerValue).filter(Boolean).join("\n\n");
+  }
+
+  if (!value || typeof value !== "object") {
+    return "";
+  }
+
+  return normalizeAnswerValue(value.content) ||
+    normalizeAnswerValue(value.markdown) ||
+    normalizeAnswerValue(value.text) ||
+    normalizeAnswerValue(value.answer);
+}
+
+function extractFreeformAnswer(content) {
+  const text = normalizeContent(content).trim();
+
+  return isLikelyStructuredArbiterOutput(text) ? "" : text;
+}
+
+function isLikelyStructuredArbiterOutput(value) {
+  const text = unwrapFencedBlock(value);
+
+  return Boolean(
+    text &&
+      (
+        /"answerToUser"\s*:/.test(text) ||
+        /"checkpoint"\s*:/.test(text) ||
+        /"validatedDecisions"\s*:/.test(text)
+      )
+  );
+}
+
+function unwrapFencedBlock(value) {
+  const text = normalizeContent(value).trim();
+  const fenced = text.match(/^```(?:json)?\s*([\s\S]*?)(?:```)?\s*$/i);
+
+  return fenced ? fenced[1].trim() : text;
 }
 
 function formatCheckpointContent(checkpoint) {
