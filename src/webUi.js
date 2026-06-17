@@ -97,6 +97,8 @@ function createWebUi({
     completeCurrentTurn();
 
     const stats = result?.stats || {};
+    const diagnostics = result?.diagnostics || stats.retrievalDiagnostics || {};
+    const plan = result?.retrievalPlan || stats.retrievalPlan || {};
     const directory = stats.directory || layer.config?.directory || "Répertoire non défini";
     const warnings = normalizeRetrievalWarnings(stats);
     const turn = {
@@ -109,8 +111,17 @@ function createWebUi({
       title: "Retrieval",
       content: [
         `Répertoire : ${directory}`,
+        `Stratégie : ${plan.strategy || stats.strategy || "focused"}`,
+        `Budget retrieval estimé : ${plan.maxRetrievalTokens || stats.maxRetrievalTokens || 0} tokens`,
+        `candidateTopK : ${plan.candidateTopK || stats.candidateTopK || 0}`,
+        `finalTopK : ${plan.finalTopK || stats.finalTopK || 0}`,
+        `Chunks candidats : ${diagnostics.candidateCount || stats.chunksCandidates || 0}`,
+        `Chunks injectés : ${diagnostics.chunksInjected || stats.chunksInjected || stats.chunksSelected || 0}`,
         `Chunks sélectionnés : ${stats.chunksSelected || 0}`,
         `Chunks indexés : ${stats.chunksIndexed || 0}`,
+        `Fichiers couverts : ${diagnostics.injectedFilesCovered || stats.filesCovered || 0}`,
+        `Caractères injectés : ${diagnostics.totalInjectedCharacters || stats.totalInjectedCharacters || 0}`,
+        ...formatRetrievalTopFiles(diagnostics.topFiles),
         `Avertissements : ${warnings.length}`,
         ...formatRetrievalWarnings(warnings)
       ].join("\n"),
@@ -475,6 +486,22 @@ function formatRetrievalWarnings(warnings) {
         .join(" - ");
 
       return details ? `- ${warning.label} : ${details}` : `- ${warning.label}`;
+    })
+  ];
+}
+
+function formatRetrievalTopFiles(topFiles) {
+  if (!Array.isArray(topFiles) || topFiles.length === 0) {
+    return ["Fichiers principaux : aucun"];
+  }
+
+  return [
+    "Fichiers principaux :",
+    ...topFiles.slice(0, 5).map((file) => {
+      const pathName = normalizeText(file.path, "fichier inconnu");
+      const count = Number.isFinite(Number(file.count)) ? Number(file.count) : 0;
+
+      return `- ${pathName} (${count})`;
     })
   ];
 }

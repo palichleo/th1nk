@@ -29,11 +29,13 @@ function createConversationRetrievalLayer({ conversationDirectory, options = {} 
 }
 
 async function buildConversationRetrievalContext({
+  analyzeOnly = false,
   conversationDirectory,
   dataDirectory,
   excludeConversationId,
   options,
-  query
+  query,
+  retrievalPlan
 }) {
   if (!(await directoryExists(conversationDirectory))) {
     return {
@@ -53,10 +55,12 @@ async function buildConversationRetrievalContext({
   return {
     layer,
     result: await buildRetrievalContext({
+      analyzeOnly,
       dataDirectory,
       excludeRelativePaths: excludeConversationId ? [`${excludeConversationId}.md`] : [],
       layer,
-      query
+      query,
+      retrievalPlan
     })
   };
 }
@@ -78,11 +82,20 @@ function emptyResult(directory) {
       directory,
       filesIndexed: 0,
       chunksIndexed: 0,
+      chunksCandidates: 0,
+      chunksInjected: 0,
       chunksSelected: 0,
       cacheHit: false,
       databaseHit: false,
       durationMs: 0,
-      errors: []
+      errors: [],
+      retrievalDiagnostics: {
+        candidateCount: 0,
+        chunksInjected: 0,
+        filesCovered: 0,
+        sourcesInjected: []
+      },
+      warnings: []
     }
   };
 }

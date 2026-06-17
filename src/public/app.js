@@ -10,6 +10,7 @@
     chunkOverlap: 120,
     topK: 6
   };
+  const RETRIEVAL_STRATEGIES = new Set(["pinpoint", "focused", "coverage", "map_reduce"]);
   const INTERNAL_TURN_KINDS = new Set([
     "checkpoint",
     "debug",
@@ -265,12 +266,24 @@
   }
 
   function normalizeRetrievalConfig(config) {
-    return {
+    const topK = positiveInteger(config?.topK, DEFAULT_RETRIEVAL_CONFIG.topK);
+    const normalized = {
       directory: normalizeText(config?.directory, ""),
       chunkSize: positiveInteger(config?.chunkSize, DEFAULT_RETRIEVAL_CONFIG.chunkSize),
       chunkOverlap: nonNegativeInteger(config?.chunkOverlap, DEFAULT_RETRIEVAL_CONFIG.chunkOverlap),
-      topK: positiveInteger(config?.topK, DEFAULT_RETRIEVAL_CONFIG.topK)
+      topK
     };
+
+    assignOptionalRetrievalInteger(normalized, config, "candidateTopK", topK * 3, topK, 80);
+    assignOptionalRetrievalInteger(normalized, config, "finalTopK", topK, 1, 30);
+    assignOptionalRetrievalInteger(normalized, config, "maxChunksPerFile", Math.max(1, topK), 1, 30);
+    assignOptionalRetrievalInteger(normalized, config, "maxRetrievalTokens", 0, 0, 20000);
+
+    if (RETRIEVAL_STRATEGIES.has(config?.strategy)) {
+      normalized.strategy = config.strategy;
+    }
+
+    return normalized;
   }
 
   function addLayer(type, source) {
@@ -1282,7 +1295,7 @@
       if (payload.conversation) {
         replaceCurrentConversation(payload.conversation);
       }
-      setStatus("Contexte documentaire prêt.");
+      setStatus(formatRetrievalDoneStatus(payload));
       return;
     }
 
@@ -2173,6 +2186,34 @@
     elements.statusText.classList.toggle("is-error", isError);
   }
 
+  function formatRetrievalDoneStatus(payload) {
+    const diagnostics = payload?.diagnostics || {};
+    const plan = diagnostics.plan || {};
+    const strategy = normalizeText(diagnostics.strategy || plan.strategy, "");
+    const budget = diagnostics.budget || payload?.budget || {};
+    const chunksInjected = Number.isFinite(Number(diagnostics.chunksInjected))
+      ? Number(diagnostics.chunksInjected)
+      : Number(payload?.chunksInjected || payload?.chunksSelected || 0);
+    const filesCovered = Number.isFinite(Number(diagnostics.filesCovered))
+      ? Number(diagnostics.filesCovered)
+      : 0;
+    const maxRetrievalTokens = Number.isFinite(Number(budget.maxRetrievalTokens))
+      ? Number(budget.maxRetrievalTokens)
+      : Number(plan.maxRetrievalTokens || 0);
+
+    if (!strategy && !chunksInjected && !filesCovered && !maxRetrievalTokens) {
+      return "Contexte documentaire prêt.";
+    }
+
+    return [
+      "Contexte documentaire prêt",
+      strategy ? `stratégie ${strategy}` : "",
+      `${chunksInjected} chunk(s) injecté(s)`,
+      filesCovered ? `${filesCovered} fichier(s)` : "",
+      maxRetrievalTokens ? `budget ${maxRetrievalTokens} tokens` : ""
+    ].filter(Boolean).join(" · ");
+  }
+
   function sanitizeVisibleModelText(value) {
     const text = normalizeContent(value).replace(/\r\n/g, "\n");
 
@@ -2479,6 +2520,16 @@
 
   function clampInteger(value, min, max) {
     return Math.min(max, Math.max(min, positiveInteger(value, min)));
+  }
+
+  function assignOptionalRetrievalInteger(target, source, key, fallback, min, max) {
+    if (!source || !Object.prototype.hasOwnProperty.call(source, key)) {
+      return;
+    }
+
+    const parsed = Number.parseInt(source[key], 10);
+    const normalized = Number.isInteger(parsed) ? parsed : fallback;
+    target[key] = Math.min(max, Math.max(min, normalized));
   }
 
   function readStorage(key) {

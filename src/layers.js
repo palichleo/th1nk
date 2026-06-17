@@ -7,6 +7,7 @@ const {
 const { normalizeText } = require("./normalize");
 
 const CHATBOT_PURPOSES = new Set(["debate", "arbitrate"]);
+const RETRIEVAL_STRATEGIES = new Set(["pinpoint", "focused", "coverage", "map_reduce"]);
 
 function createDefaultLayers({ arbiterCount, slaveCount }) {
   return [
@@ -118,12 +119,26 @@ function normalizeBot(bot, layerId, index) {
 }
 
 function normalizeRetrievalConfig(config) {
-  return {
+  const chunkSize = clampInteger(config?.chunkSize, 1600, 200, 12000);
+  const chunkOverlap = clampInteger(config?.chunkOverlap, 200, 0, 4000);
+  const topK = clampInteger(config?.topK, 5, 1, 30);
+  const normalized = {
     directory: normalizeText(config?.directory, ""),
-    chunkSize: clampInteger(config?.chunkSize, 1600, 200, 12000),
-    chunkOverlap: clampInteger(config?.chunkOverlap, 200, 0, 4000),
-    topK: clampInteger(config?.topK, 5, 1, 30)
+    chunkSize,
+    chunkOverlap,
+    topK
   };
+
+  assignOptionalInteger(normalized, config, "candidateTopK", topK * 3, topK, 80);
+  assignOptionalInteger(normalized, config, "finalTopK", topK, 1, 30);
+  assignOptionalInteger(normalized, config, "maxChunksPerFile", Math.max(1, topK), 1, 30);
+  assignOptionalInteger(normalized, config, "maxRetrievalTokens", 0, 0, 20000);
+
+  if (RETRIEVAL_STRATEGIES.has(config?.strategy)) {
+    normalized.strategy = config.strategy;
+  }
+
+  return normalized;
 }
 
 function createRuntimeFromLayers(layers) {
@@ -214,6 +229,14 @@ function clampInteger(value, fallback, min, max) {
   }
 
   return Math.min(max, Math.max(min, number));
+}
+
+function assignOptionalInteger(target, source, key, fallback, min, max) {
+  if (!source || !Object.prototype.hasOwnProperty.call(source, key)) {
+    return;
+  }
+
+  target[key] = clampInteger(source[key], fallback, min, max);
 }
 
 function cloneJsonObject(value) {

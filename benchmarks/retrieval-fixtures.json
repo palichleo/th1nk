@@ -1,0 +1,136 @@
+[
+  {
+    "question": "Comment le retrieval local decoupe les fichiers en chunks, calcule les scores et choisit les extraits injectes ?",
+    "expectedFiles": [
+      "src/retrievalLayer.js",
+      "src/server/retrieval/queryPlanner.js"
+    ],
+    "acceptedStrategies": ["pinpoint", "focused", "coverage"],
+    "notes": "Question centree sur le retriever et la selection candidats/injection."
+  },
+  {
+    "question": "Ou estimateContextBudget, estimateTokensFromText et resolveMaxContextTokens calculent-ils le budget retrieval avec num_ctx, prompt systeme, historique et marge de securite ?",
+    "expectedFiles": [
+      "src/server/retrieval/contextBudgeter.js",
+      "src/webServer.js"
+    ],
+    "acceptedStrategies": ["pinpoint", "focused", "coverage"],
+    "notes": "Doit retrouver le budgeter et son branchement serveur."
+  },
+  {
+    "question": "Comment les strategies pinpoint focused coverage et map_reduce sont-elles planifiees a partir des scores et de la dispersion des fichiers ?",
+    "expectedFiles": [
+      "src/server/retrieval/queryPlanner.js"
+    ],
+    "acceptedStrategies": ["pinpoint", "focused", "coverage"],
+    "notes": "La strategie map_reduce peut etre signalee mais le fallback actuel reste coverage."
+  },
+  {
+    "question": "Ou les layers retrieval sont-ils normalises cote backend, avec chunkSize, chunkOverlap, topK et options avancees ?",
+    "expectedFiles": [
+      "src/layers.js"
+    ],
+    "acceptedStrategies": ["pinpoint", "focused", "coverage"],
+    "notes": "Question precise sur la validation backend des layers."
+  },
+  {
+    "question": "Comment l'UI conserve et edite la configuration d'un layer retrieval, notamment repertoire, taille de chunk, chevauchement et topK ?",
+    "expectedFiles": [
+      "src/public/app.js",
+      "src/public/index.html"
+    ],
+    "acceptedStrategies": ["pinpoint", "focused", "coverage"],
+    "notes": "Doit couvrir la logique JS et le template HTML."
+  },
+  {
+    "question": "Quels fichiers traitent les evenements retrieval_started et retrieval_done, addRetrievalTurn, les diagnostics retrieval et formatRetrievalDoneStatus ?",
+    "expectedFiles": [
+      "src/webServer.js",
+      "src/webUi.js",
+      "src/public/app.js"
+    ],
+    "acceptedStrategies": ["focused", "coverage"],
+    "notes": "Question transversale backend/UI."
+  },
+  {
+    "question": "Comment le contexte documentaire selectionne est injecte dans le contexte du tour et dans les prompts des agents ?",
+    "expectedFiles": [
+      "src/server/storage/turnContext.js",
+      "src/prompts.js",
+      "src/webServer.js"
+    ],
+    "acceptedStrategies": ["focused", "coverage"],
+    "notes": "Question sur le chemin d'injection prompt."
+  },
+  {
+    "question": "Comment buildConversationRetrievalContext, createConversationRetrievalLayer et excludeConversationId transforment-ils l'historique conversationDirectory en layer retrieval ?",
+    "expectedFiles": [
+      "src/server/retrieval/conversationIndexer.js",
+      "src/webServer.js"
+    ],
+    "acceptedStrategies": ["pinpoint", "focused", "coverage"],
+    "notes": "Doit retrouver l'indexer d'historique et le stockage markdown."
+  },
+  {
+    "question": "Comment les conversations, messages et checkpoints sont-ils stockes, parses et recharges depuis les fichiers markdown ?",
+    "expectedFiles": [
+      "src/server/storage/conversationMarkdownStore.js",
+      "src/server/storage/conversationParser.js"
+    ],
+    "acceptedStrategies": ["focused", "coverage"],
+    "notes": "Question stockage/persistence."
+  },
+  {
+    "question": "Comment un run est cree, streame en SSE, annule et rattache aux clients connectes ?",
+    "expectedFiles": [
+      "src/server/runs/runManager.js",
+      "src/webServer.js"
+    ],
+    "acceptedStrategies": ["focused", "coverage"],
+    "notes": "Question run lifecycle."
+  },
+  {
+    "question": "Ou le client Ollama verifie les modeles, envoie le chat streaming et retire le mode think si le modele ne le supporte pas ?",
+    "expectedFiles": [
+      "src/ollamaClient.js"
+    ],
+    "acceptedStrategies": ["pinpoint", "focused", "coverage"],
+    "notes": "Question tres ciblee sur Ollama."
+  },
+  {
+    "question": "Comment les agents slaves et arbitres sont crees avec leurs prompts systeme, personas et messages initiaux ?",
+    "expectedFiles": [
+      "src/agents.js",
+      "src/prompts.js"
+    ],
+    "acceptedStrategies": ["focused", "coverage"],
+    "notes": "Question agents et prompts systeme."
+  },
+  {
+    "question": "Comment l'arbitre parse la sortie JSON, produit answerToUser et sauvegarde un checkpoint structure ?",
+    "expectedFiles": [
+      "src/server/storage/turnContext.js",
+      "src/debateOrchestrator.js"
+    ],
+    "acceptedStrategies": ["focused", "coverage"],
+    "notes": "Question arbitrage et checkpoint."
+  },
+  {
+    "question": "Ou sont definies les valeurs de configuration par defaut comme modeles Ollama, num_ctx, conversationHistory et limites de session ?",
+    "expectedFiles": [
+      "src/config.js"
+    ],
+    "acceptedStrategies": ["pinpoint", "focused", "coverage"],
+    "notes": "Question precise sur la config."
+  },
+  {
+    "question": "Comment les presets de bots ou layers sont charges, sauvegardes et exposes a l'interface web ?",
+    "expectedFiles": [
+      "src/presetStore.js",
+      "src/public/app.js",
+      "src/webServer.js"
+    ],
+    "acceptedStrategies": ["focused", "coverage"],
+    "notes": "Question presets multi-fichiers."
+  }
+]

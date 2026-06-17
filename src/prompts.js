@@ -140,7 +140,7 @@ function formatReferenceContext(referenceContext) {
 
   return [
     "",
-    "## Contexte documentaire recupere",
+    "## Contexte de reference du tour",
     referenceContext.trim()
   ];
 }

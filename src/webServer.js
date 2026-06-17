@@ -11,8 +11,17 @@ const {
 const { debugLog, errorLog } = require("./logger");
 const { checkOllamaModels } = require("./ollamaClient");
 const { createPresetStore } = require("./presetStore");
+const {
+  buildArbiterPrompt,
+  buildSlaveDebatePrompt
+} = require("./prompts");
 const { buildRetrievalContext } = require("./retrievalLayer");
+const { estimateContextBudget } = require("./server/retrieval/contextBudgeter");
 const { buildConversationRetrievalContext } = require("./server/retrieval/conversationIndexer");
+const {
+  createProbeRetrievalPlan,
+  planRetrievalQuery
+} = require("./server/retrieval/queryPlanner");
 const { createConversationsRoute } = require("./server/routes/conversations");
 const { createRunManager } = require("./server/runs/runManager");
 const { createConversationMarkdownStore } = require("./server/storage/conversationMarkdownStore");
@@ -417,8 +426,16 @@ function createWebServer({ config }) {
   }) {
     try {
       throwIfAborted(signal);
+      const retrievalBudget = createRetrievalBudget({
+        arbiterAgents,
+        config,
+        conversation,
+        session,
+        slaveAgents
+      });
       ui.setStatus("Preparation du contexte documentaire...");
       runManager.emit(runId, "retrieval_started", {
+        budget: summarizeRetrievalBudget(retrievalBudget),
         message: "Preparation du contexte documentaire..."
       });
 
@@ -428,13 +445,19 @@ function createWebServer({ config }) {
           includeConversationHistory,
           dataDirectory: config.dataDirectory,
           layers: retrievalLayers,
+          model: config.models.slave,
+          modelOptions: config.ollamaOptions.slave,
+          retrievalBudget,
           query: buildTurnRetrievalQuery(session.turn)
         });
 
       throwIfAborted(signal);
       runManager.emit(runId, "retrieval_done", {
+        budget: summarizeRetrievalBudget(retrievalBudget),
         chunksIndexed: retrieval.chunksIndexed,
+        chunksInjected: retrieval.chunksInjected,
         chunksSelected: retrieval.chunksSelected,
+        diagnostics: retrieval.diagnostics,
         errorCount: retrieval.errorCount
       });
       emitRetrievalTurns({
@@ -458,7 +481,7 @@ function createWebServer({ config }) {
 
       const turnContext = buildTurnContext({
         conversation,
-        retrievedChunks: retrieval.context,
+        retrievedChunks: retrieval,
         turn: session.turn
       });
 
@@ -485,7 +508,7 @@ function createWebServer({ config }) {
       const stats = await runDebate({
         arbiterAgents,
         config,
-        referenceContext: mergeReferenceContexts(turnContext, retrieval.context),
+        referenceContext: turnContext,
         retrieveReferenceContext: async (query) => {
           throwIfAborted(signal);
           const nextRetrieval = await buildCombinedRetrievalContext({
@@ -494,10 +517,17 @@ function createWebServer({ config }) {
             includeConversationHistory,
             dataDirectory: config.dataDirectory,
             layers: retrievalLayers,
+            model: config.models.slave,
+            modelOptions: config.ollamaOptions.slave,
+            retrievalBudget,
             query
           });
 
-          return mergeReferenceContexts(turnContext, nextRetrieval.context);
+          return buildTurnContext({
+            conversation,
+            retrievedChunks: nextRetrieval,
+            turn: session.turn
+          });
         },
         session,
         signal,
@@ -677,31 +707,129 @@ function getTextLength(value) {
   return text.length;
 }
 
+function createRetrievalBudget({
+  arbiterAgents,
+  config,
+  conversation,
+  session,
+  slaveAgents
+}) {
+  const turn = session.turn || {};
+  const fallbackAgent = slaveAgents[0] || {
+    name: "Agent",
+    persona: "Agent"
+  };
+  const fallbackArbiter = arbiterAgents[0] || {
+    name: "Arbitre",
+    persona: "Arbitre"
+  };
+  const initialRequest = session.rootInitialRequest ||
+    conversation?.initialRequest ||
+    session.initialRequest ||
+    "";
+  const previousState = turn.latestCheckpoint?.content || "Aucun checkpoint precedent.";
+  const promptTemplates = [
+    buildSlaveDebatePrompt({
+      agent: fallbackAgent,
+      currentTask: turn.currentTask || turn.rawUserMessage || "",
+      initialRequest,
+      previousState,
+      recentResponses: [],
+      referenceContext: "",
+      turn
+    })
+  ];
+
+  if (arbiterAgents.length > 0) {
+    promptTemplates.push(
+      buildArbiterPrompt({
+        arbiter: fallbackArbiter,
+        initialRequest,
+        previousState,
+        recentResponses: [],
+        referenceContext: "",
+        turn
+      })
+    );
+  }
+
+  return estimateContextBudget({
+    checkpoint: previousState,
+    history: formatBudgetHistory(turn.recentMessages),
+    model: config.models.slave,
+    modelOptions: config.ollamaOptions.slave,
+    promptTemplates,
+    systemPrompts: [
+      ...slaveAgents.map((agent) => agent.systemPrompt || ""),
+      ...arbiterAgents.map((agent) => agent.systemPrompt || "")
+    ],
+    userMessage: [
+      initialRequest,
+      turn.rawUserMessage || "",
+      turn.currentTask || ""
+    ].join("\n\n")
+  });
+}
+
+function formatBudgetHistory(messages) {
+  if (!Array.isArray(messages)) {
+    return "";
+  }
+
+  return messages
+    .map((message) => [
+      message.role || message.kind || "message",
+      message.content || ""
+    ].join(": "))
+    .join("\n\n");
+}
+
+function summarizeRetrievalBudget(budget = {}) {
+  return {
+    availableTokens: budget.availableTokens || 0,
+    maxContextTokens: budget.maxContextTokens || 0,
+    maxRetrievalCharacters: budget.maxRetrievalCharacters || 0,
+    maxRetrievalTokens: budget.maxRetrievalTokens || 0,
+    modelSizeClass: budget.modelSizeClass || "unknown",
+    reservedResponseTokens: budget.reservedResponseTokens || 0,
+    safetyMarginTokens: budget.safetyMarginTokens || 0,
+    usedPromptTokens: budget.usedPromptTokens || 0
+  };
+}
+
 async function buildCombinedRetrievalContext({
   config,
   dataDirectory,
   excludeConversationId,
   includeConversationHistory = true,
   layers,
+  model,
+  modelOptions,
+  retrievalBudget,
   query
 }) {
   const userLayerResults = await Promise.all(
-    layers.map(async (layer) => ({
-      layer,
-      result: await buildRetrievalContext({
+    layers.map((layer) =>
+      buildPlannedLayerRetrieval({
         dataDirectory,
         layer,
-        query
+        model,
+        modelOptions,
+        query,
+        retrievalBudget
       })
-    }))
+    )
   );
   const results = [...userLayerResults];
   const conversationLayerResult = includeConversationHistory
-    ? await buildConversationLayerResult({
+    ? await buildPlannedConversationLayerResult({
         config,
         dataDirectory,
         excludeConversationId,
-        query
+        model,
+        modelOptions,
+        query,
+        retrievalBudget
       })
     : null;
 
@@ -713,7 +841,11 @@ async function buildCombinedRetrievalContext({
   const userFailures = [];
   const userWarnings = [];
   let chunksSelected = 0;
+  let chunksCandidates = 0;
   let chunksIndexed = 0;
+  let chunksInjected = 0;
+  let chunksDroppedByBudget = 0;
+  let totalInjectedCharacters = 0;
   let errorCount = 0;
   let userChunksIndexed = 0;
 
@@ -722,7 +854,11 @@ async function buildCombinedRetrievalContext({
     const warnings = getRetrievalWarnings(stats);
 
     chunksSelected += stats.chunksSelected || 0;
+    chunksCandidates += stats.chunksCandidates || 0;
     chunksIndexed += stats.chunksIndexed || 0;
+    chunksInjected += stats.chunksInjected || stats.chunksSelected || 0;
+    chunksDroppedByBudget += stats.chunksDroppedByBudget || 0;
+    totalInjectedCharacters += stats.totalInjectedCharacters || 0;
     errorCount += warnings.length;
 
     if (result.context) {
@@ -753,12 +889,23 @@ async function buildCombinedRetrievalContext({
     }
   }
 
+  const diagnostics = summarizeCombinedRetrieval({
+    results,
+    retrievalBudget
+  });
+
   return {
+    chunksCandidates,
+    chunksDroppedByBudget,
+    chunksInjected,
     chunksSelected,
     chunksIndexed,
+    diagnostics,
     errorCount,
     context: contexts.join("\n\n"),
     layerResults: results,
+    plan: diagnostics.plan,
+    totalInjectedCharacters,
     userFailures,
     userChunksIndexed,
     userRetrievalLayerCount: userLayerResults.length,
@@ -797,6 +944,192 @@ function getRetrievalBlocker(retrieval) {
   return {
     message,
     warnings
+  };
+}
+
+async function buildPlannedLayerRetrieval({
+  dataDirectory,
+  excludeRelativePaths = [],
+  layer,
+  model,
+  modelOptions,
+  query,
+  retrievalBudget
+}) {
+  const probePlan = createProbeRetrievalPlan({
+    budget: retrievalBudget,
+    layerConfig: layer.config,
+    model,
+    modelOptions
+  });
+  const probe = await buildRetrievalContext({
+    analyzeOnly: true,
+    dataDirectory,
+    excludeRelativePaths,
+    layer,
+    query,
+    retrievalPlan: probePlan
+  });
+  const retrievalPlan = planRetrievalQuery({
+    budget: retrievalBudget,
+    candidateDiagnostics: probe.diagnostics || probe.stats?.retrievalDiagnostics,
+    layerConfig: layer.config,
+    model,
+    modelOptions,
+    query
+  });
+  const result = await buildRetrievalContext({
+    dataDirectory,
+    excludeRelativePaths,
+    layer,
+    query,
+    retrievalPlan
+  });
+
+  debugLog("[retrieval] planned layer", {
+    diagnostics: summarizeLayerDiagnosticsForLog(result.diagnostics),
+    layerId: layer.id,
+    layerName: layer.name,
+    plan: retrievalPlan
+  });
+
+  return {
+    layer,
+    result
+  };
+}
+
+async function buildPlannedConversationLayerResult({
+  config,
+  dataDirectory,
+  excludeConversationId,
+  model,
+  modelOptions,
+  query,
+  retrievalBudget
+}) {
+  if (!config.conversationHistory || config.conversationHistory.enabled === false) {
+    return null;
+  }
+
+  const layerConfig = config.conversationHistory;
+  const probePlan = createProbeRetrievalPlan({
+    budget: retrievalBudget,
+    layerConfig,
+    model,
+    modelOptions
+  });
+  const probe = await buildConversationRetrievalContext({
+    analyzeOnly: true,
+    conversationDirectory: config.conversationDirectory,
+    dataDirectory,
+    excludeConversationId,
+    options: layerConfig,
+    query,
+    retrievalPlan: probePlan
+  });
+  const retrievalPlan = planRetrievalQuery({
+    budget: retrievalBudget,
+    candidateDiagnostics: probe.result?.diagnostics || probe.result?.stats?.retrievalDiagnostics,
+    layerConfig,
+    model,
+    modelOptions,
+    query
+  });
+  const result = await buildConversationRetrievalContext({
+    conversationDirectory: config.conversationDirectory,
+    dataDirectory,
+    excludeConversationId,
+    options: layerConfig,
+    query,
+    retrievalPlan
+  });
+  const stats = result.result.stats || {};
+  const hasSignal =
+    stats.filesIndexed > 0 ||
+    stats.chunksIndexed > 0 ||
+    stats.chunksSelected > 0 ||
+    (Array.isArray(stats.errors) && stats.errors.length > 0);
+
+  debugLog("[retrieval] planned conversation history", {
+    diagnostics: summarizeLayerDiagnosticsForLog(result.result.diagnostics),
+    plan: retrievalPlan
+  });
+
+  return hasSignal ? result : null;
+}
+
+function summarizeCombinedRetrieval({ results, retrievalBudget }) {
+  const layers = results.map(({ layer, result }) => {
+    const stats = result.stats || {};
+    const diagnostics = result.diagnostics || stats.retrievalDiagnostics || {};
+    const plan = result.retrievalPlan || stats.retrievalPlan || {};
+
+    return {
+      candidateTopK: plan.candidateTopK || stats.candidateTopK || 0,
+      chunksCandidates: diagnostics.candidateCount || stats.chunksCandidates || 0,
+      chunksInjected: diagnostics.chunksInjected || stats.chunksInjected || 0,
+      filesCovered: diagnostics.injectedFilesCovered || stats.filesCovered || 0,
+      finalTopK: plan.finalTopK || stats.finalTopK || 0,
+      layerId: layer.id,
+      layerName: layer.name,
+      maxRetrievalTokens: plan.maxRetrievalTokens || stats.maxRetrievalTokens || 0,
+      sourcesInjected: diagnostics.sourcesInjected || stats.sourcesInjected || [],
+      strategy: plan.strategy || stats.strategy || "focused",
+      topFiles: diagnostics.topFiles || []
+    };
+  });
+  const sources = layers.flatMap((layer) =>
+    layer.sourcesInjected.map((source) => ({
+      ...source,
+      layerId: layer.layerId,
+      layerName: layer.layerName
+    }))
+  );
+  const fileDistribution = {};
+
+  for (const source of sources) {
+    const key = `${source.layerName}: ${source.path}`;
+    fileDistribution[key] = (fileDistribution[key] || 0) + 1;
+  }
+
+  const strategies = [...new Set(layers.map((layer) => layer.strategy).filter(Boolean))];
+  const strategy = strategies.length === 1 ? strategies[0] : strategies.length ? "mixed" : "none";
+  const plan = {
+    candidateTopK: layers.reduce((total, layer) => total + layer.candidateTopK, 0),
+    finalTopK: layers.reduce((total, layer) => total + layer.finalTopK, 0),
+    maxRetrievalTokens: retrievalBudget?.maxRetrievalTokens || 0,
+    strategy
+  };
+
+  return {
+    budget: summarizeRetrievalBudget(retrievalBudget),
+    chunksCandidates: layers.reduce((total, layer) => total + layer.chunksCandidates, 0),
+    chunksInjected: layers.reduce((total, layer) => total + layer.chunksInjected, 0),
+    fileDistribution,
+    filesCovered: Object.keys(fileDistribution).length,
+    layers,
+    plan,
+    sourcesInjected: sources,
+    strategy,
+    topFiles: Object.entries(fileDistribution)
+      .map(([pathName, count]) => ({
+        count,
+        path: pathName
+      }))
+      .sort((left, right) => right.count - left.count || compareStrings(left.path, right.path))
+      .slice(0, 8)
+  };
+}
+
+function summarizeLayerDiagnosticsForLog(diagnostics = {}) {
+  return {
+    candidateCount: diagnostics.candidateCount || 0,
+    chunksInjected: diagnostics.chunksInjected || 0,
+    filesCovered: diagnostics.injectedFilesCovered || diagnostics.filesCovered || 0,
+    scoreMax: diagnostics.scoreMax || 0,
+    scoreMean: diagnostics.scoreMean || 0,
+    topScoreGap: diagnostics.topScoreGap || 0
   };
 }
 
@@ -862,33 +1195,6 @@ function getRetrievalWarnings(stats) {
   }
 
   return [];
-}
-
-async function buildConversationLayerResult({
-  config,
-  dataDirectory,
-  excludeConversationId,
-  query
-}) {
-  if (!config.conversationHistory || config.conversationHistory.enabled === false) {
-    return null;
-  }
-
-  const result = await buildConversationRetrievalContext({
-    conversationDirectory: config.conversationDirectory,
-    dataDirectory,
-    excludeConversationId,
-    options: config.conversationHistory,
-    query
-  });
-  const stats = result.result.stats;
-  const hasSignal =
-    stats.filesIndexed > 0 ||
-    stats.chunksIndexed > 0 ||
-    stats.chunksSelected > 0 ||
-    stats.errors.length > 0;
-
-  return hasSignal ? result : null;
 }
 
 async function serveStatic({ publicDir, requestUrl, response }) {
@@ -999,11 +1305,8 @@ function shouldPersistRunUserMessage(conversation, userMessage) {
   return hasUserMessage || normalizedInitialRequest !== normalizedUserMessage;
 }
 
-function mergeReferenceContexts(...contexts) {
-  return contexts
-    .filter((context) => typeof context === "string" && context.trim())
-    .map((context) => context.trim())
-    .join("\n\n");
+function compareStrings(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function createUserMessageId() {
