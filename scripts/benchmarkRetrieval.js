@@ -22,6 +22,12 @@ const DEFAULT_LAYER_CONFIG = {
 };
 const MODEL = CONFIG.models.slave;
 const MODEL_OPTIONS = CONFIG.ollamaOptions.slave;
+const MIN_AVG_FILE_RECALL = 0.85;
+const MIN_AVG_FILE_PRECISION = 0.4;
+const MIN_AVG_FILE_F1 = 0.55;
+const MAX_ZERO_RECALL_CASES = 0;
+const LOW_PRECISION_THRESHOLD = 0.25;
+const MAX_LOW_PRECISION_CASES = 2;
 
 async function main() {
   const fixtures = await readFixtures(FIXTURE_PATH);
@@ -105,20 +111,18 @@ async function runFixture({
     (retrieval.sources || []).map((source) => normalizePortablePath(source.path))
   );
   const expectedFiles = fixture.expectedFiles.map(normalizePortablePath);
-  const foundExpectedFiles = expectedFiles.filter((expected) =>
-    injectedFiles.some((actual) => pathsMatch(actual, expected))
-  );
-  const missingExpectedFiles = expectedFiles.filter(
-    (expected) => !foundExpectedFiles.includes(expected)
-  );
+  const fileMetrics = computeFileMetrics({
+    expectedFiles,
+    injectedFiles
+  });
   const acceptedStrategies = Array.isArray(fixture.acceptedStrategies)
     ? fixture.acceptedStrategies
     : [];
   const strategyAccepted =
     acceptedStrategies.length === 0 || acceptedStrategies.includes(retrievalPlan.strategy);
-  const fileRecall = expectedFiles.length
-    ? foundExpectedFiles.length / expectedFiles.length
-    : 1;
+  const expectedStrategy = fixture.expectedStrategy || "";
+  const strategyMatchesExpected = !expectedStrategy ||
+    expectedStrategy === retrievalPlan.strategy;
   const budgetUsedTokens = Math.ceil(
     (retrieval.stats?.totalInjectedCharacters || 0) / 4
   );
@@ -128,22 +132,31 @@ async function runFixture({
     budgetLimitTokens: retrievalPlan.maxRetrievalTokens,
     budgetUsedTokens,
     candidateTopK: retrievalPlan.candidateTopK,
-    fileRecall,
+    expectedFound: fileMetrics.expectedFound,
+    expectedMissing: fileMetrics.expectedMissing,
+    expectedStrategy,
+    fileF1: fileMetrics.fileF1,
+    filePrecision: fileMetrics.filePrecision,
+    fileRecall: fileMetrics.fileRecall,
     finalTopK: retrievalPlan.finalTopK,
-    foundExpectedFiles,
     index: index + 1,
     injectedFiles,
-    missingExpectedFiles,
+    noiseFiles: fileMetrics.noiseFiles,
     notes: fixture.notes || "",
     question: fixture.question,
     strategy: retrievalPlan.strategy,
     strategyAccepted,
+    strategyMatchesExpected,
     total
   };
 }
 
 function printFixtureResult(result) {
-  const status = result.fileRecall > 0 && result.strategyAccepted ? "ok" : "review";
+  const status =
+    result.fileRecall > 0 &&
+    result.filePrecision >= LOW_PRECISION_THRESHOLD
+      ? "ok"
+      : "review";
 
   console.log(`\n[${result.index}/${result.total}] ${status}`);
   console.log(`Question: ${result.question}`);
@@ -153,43 +166,190 @@ function printFixtureResult(result) {
     `Budget utilise: ${result.budgetUsedTokens}/${result.budgetLimitTokens} tokens estimes`
   );
   console.log(`Fichiers injectes: ${formatList(result.injectedFiles)}`);
-  console.log(`Expected retrouves: ${formatList(result.foundExpectedFiles)}`);
-  console.log(`Expected manquants: ${formatList(result.missingExpectedFiles)}`);
+  console.log(`Expected retrouves: ${formatList(result.expectedFound)}`);
+  console.log(`Expected manquants: ${formatList(result.expectedMissing)}`);
+  console.log(`Fichiers bruit: ${formatList(result.noiseFiles)}`);
   console.log(`fileRecall: ${formatRatio(result.fileRecall)}`);
+  console.log(`filePrecision: ${formatRatio(result.filePrecision)}`);
+  console.log(`fileF1: ${formatRatio(result.fileF1)}`);
 
-  if (!result.strategyAccepted) {
-    console.log(`Strategie attendue: ${formatList(result.acceptedStrategies)}`);
+  if (result.expectedStrategy && !result.strategyMatchesExpected) {
+    console.log(`expectedStrategy: ${result.expectedStrategy}`);
   }
 }
 
 function printSummary(results) {
-  const meanRecall = results.length
-    ? results.reduce((total, result) => total + result.fileRecall, 0) / results.length
-    : 0;
-  const strategyCounts = countBy(results, "strategy");
-  const failed = results.filter((result) =>
-    result.fileRecall === 0 || !result.strategyAccepted
-  );
+  const summary = summarizeBenchmarkResults(results);
+  const thresholdResult = evaluateThresholds(summary);
 
   console.log("\n=== Resume benchmark retrieval ===");
-  console.log(`Questions: ${results.length}`);
-  console.log(`Recall moyen: ${formatRatio(meanRecall)}`);
-  console.log(`Strategies utilisees: ${formatCounts(strategyCounts)}`);
+  console.log(`Questions: ${summary.totalQuestions}`);
+  console.log(`Recall moyen: ${formatRatio(summary.avgFileRecall)}`);
+  console.log(`Precision moyenne: ${formatRatio(summary.avgFilePrecision)}`);
+  console.log(`F1 moyen: ${formatRatio(summary.avgFileF1)}`);
+  console.log(`Zero recall cases: ${summary.zeroRecallCount}`);
+  console.log(`Low precision cases (< ${LOW_PRECISION_THRESHOLD}): ${summary.lowPrecisionCount}`);
+  console.log(`Budget moyen utilise: ${summary.avgBudgetUsedTokens} tokens estimes`);
+  console.log(`Budget max utilise: ${summary.maxBudgetUsedTokens} tokens estimes`);
+  console.log(`Strategies utilisees: ${formatCounts(summary.strategyCounts)}`);
+  console.log(
+    `Strategy accuracy: ${summary.strategyAccuracyCases ? formatRatio(summary.strategyAccuracy) : "n/a"} (${summary.strategyMatches}/${summary.strategyAccuracyCases})`
+  );
+  console.log(
+    `Seuils: recall>=${MIN_AVG_FILE_RECALL}, precision>=${MIN_AVG_FILE_PRECISION}, F1>=${MIN_AVG_FILE_F1}, zeroRecall<=${MAX_ZERO_RECALL_CASES}, lowPrecision<=${MAX_LOW_PRECISION_CASES}`
+  );
 
-  if (!failed.length) {
+  if (summary.strategyMismatches.length) {
+    console.log("Mismatches expectedStrategy:");
+    for (const mismatch of summary.strategyMismatches) {
+      console.log(
+        `- [${mismatch.index}] attendu ${mismatch.expectedStrategy}, choisi ${mismatch.strategy}: ${mismatch.question}`
+      );
+    }
+  }
+
+  if (summary.failed.length) {
+    console.log("Questions echouees ou a inspecter:");
+    for (const result of summary.failed) {
+      const reasons = [
+        result.fileRecall === 0 ? "recall nul" : "",
+        result.filePrecision < LOW_PRECISION_THRESHOLD ? "precision faible" : ""
+      ].filter(Boolean).join(", ");
+
+      console.log(`- [${result.index}] ${reasons}: ${result.question}`);
+    }
+  } else {
     console.log("Questions echouees: aucune");
-    return;
   }
 
-  console.log("Questions echouees ou a inspecter:");
-  for (const result of failed) {
-    const reasons = [
-      result.fileRecall === 0 ? "recall nul" : "",
-      !result.strategyAccepted ? "strategie hors fixture" : ""
-    ].filter(Boolean).join(", ");
+  if (!thresholdResult.ok) {
+    console.log("Seuils non atteints:");
+    for (const failure of thresholdResult.failures) {
+      console.log(`- ${failure}`);
+    }
 
-    console.log(`- [${result.index}] ${reasons}: ${result.question}`);
+    process.exitCode = 1;
   }
+}
+
+function summarizeBenchmarkResults(results) {
+  const totalQuestions = results.length;
+  const avgFileRecall = average(results, "fileRecall");
+  const avgFilePrecision = average(results, "filePrecision");
+  const avgFileF1 = average(results, "fileF1");
+  const avgBudgetUsedTokens = Math.round(average(results, "budgetUsedTokens"));
+  const maxBudgetUsedTokens = results.reduce(
+    (highest, result) => Math.max(highest, result.budgetUsedTokens || 0),
+    0
+  );
+  const zeroRecallCount = results.filter((result) => result.fileRecall === 0).length;
+  const lowPrecisionCount = results.filter(
+    (result) => result.filePrecision < LOW_PRECISION_THRESHOLD
+  ).length;
+  const strategyCounts = countBy(results, "strategy");
+  const strategyExpectedResults = results.filter((result) => result.expectedStrategy);
+  const strategyMatches = strategyExpectedResults
+    .filter((result) => result.strategyMatchesExpected)
+    .length;
+  const strategyMismatches = strategyExpectedResults
+    .filter((result) => !result.strategyMatchesExpected)
+    .map((result) => ({
+      expectedStrategy: result.expectedStrategy,
+      index: result.index,
+      question: result.question,
+      strategy: result.strategy
+    }));
+  const failed = results.filter((result) =>
+    result.fileRecall === 0 ||
+    result.filePrecision < LOW_PRECISION_THRESHOLD
+  );
+
+  return {
+    avgBudgetUsedTokens,
+    avgFileF1,
+    avgFilePrecision,
+    avgFileRecall,
+    failed,
+    lowPrecisionCount,
+    maxBudgetUsedTokens,
+    strategyAccuracy: strategyExpectedResults.length
+      ? strategyMatches / strategyExpectedResults.length
+      : 0,
+    strategyAccuracyCases: strategyExpectedResults.length,
+    strategyCounts,
+    strategyMatches,
+    strategyMismatches,
+    totalQuestions,
+    zeroRecallCount
+  };
+}
+
+function evaluateThresholds(summary) {
+  const failures = [];
+
+  if (summary.avgFileRecall < MIN_AVG_FILE_RECALL) {
+    failures.push(`recall moyen ${formatRatio(summary.avgFileRecall)} < ${MIN_AVG_FILE_RECALL}`);
+  }
+  if (summary.avgFilePrecision < MIN_AVG_FILE_PRECISION) {
+    failures.push(`precision moyenne ${formatRatio(summary.avgFilePrecision)} < ${MIN_AVG_FILE_PRECISION}`);
+  }
+  if (summary.avgFileF1 < MIN_AVG_FILE_F1) {
+    failures.push(`F1 moyen ${formatRatio(summary.avgFileF1)} < ${MIN_AVG_FILE_F1}`);
+  }
+  if (summary.zeroRecallCount > MAX_ZERO_RECALL_CASES) {
+    failures.push(`zero recall cases ${summary.zeroRecallCount} > ${MAX_ZERO_RECALL_CASES}`);
+  }
+  if (summary.lowPrecisionCount > MAX_LOW_PRECISION_CASES) {
+    failures.push(`low precision cases ${summary.lowPrecisionCount} > ${MAX_LOW_PRECISION_CASES}`);
+  }
+
+  return {
+    failures,
+    ok: failures.length === 0
+  };
+}
+
+function computeFileMetrics({ expectedFiles = [], injectedFiles = [] } = {}) {
+  const normalizedExpectedFiles = unique(expectedFiles.map(normalizePortablePath));
+  const normalizedInjectedFiles = unique(injectedFiles.map(normalizePortablePath));
+  const expectedFound = normalizedExpectedFiles.filter((expected) =>
+    normalizedInjectedFiles.some((actual) => pathsMatch(actual, expected))
+  );
+  const expectedMissing = normalizedExpectedFiles.filter(
+    (expected) => !expectedFound.includes(expected)
+  );
+  const noiseFiles = normalizedInjectedFiles.filter((actual) =>
+    !normalizedExpectedFiles.some((expected) => pathsMatch(actual, expected))
+  );
+  const fileRecall = normalizedExpectedFiles.length
+    ? expectedFound.length / normalizedExpectedFiles.length
+    : 1;
+  const filePrecision = normalizedInjectedFiles.length
+    ? expectedFound.length / normalizedInjectedFiles.length
+    : normalizedExpectedFiles.length
+      ? 0
+      : 1;
+  const fileF1 = filePrecision + fileRecall > 0
+    ? (2 * filePrecision * fileRecall) / (filePrecision + fileRecall)
+    : 0;
+
+  return {
+    expectedFound,
+    expectedMissing,
+    fileF1,
+    filePrecision,
+    fileRecall,
+    injectedFiles: normalizedInjectedFiles,
+    noiseFiles
+  };
+}
+
+function average(items, key) {
+  if (!items.length) {
+    return 0;
+  }
+
+  return items.reduce((total, item) => total + (Number(item[key]) || 0), 0) / items.length;
 }
 
 async function readFixtures(filePath) {
@@ -220,6 +380,9 @@ function validateFixture(fixture, index) {
       ? fixture.acceptedStrategies.map(String)
       : [],
     expectedFiles: fixture.expectedFiles.map(String),
+    expectedStrategy: typeof fixture.expectedStrategy === "string"
+      ? fixture.expectedStrategy.trim()
+      : "",
     notes: typeof fixture.notes === "string" ? fixture.notes : "",
     question: fixture.question.trim()
   };
@@ -303,7 +466,7 @@ function formatList(items) {
 }
 
 function formatRatio(value) {
-  return value.toFixed(2);
+  return Number(value || 0).toFixed(2);
 }
 
 function unique(items) {
@@ -314,7 +477,18 @@ function normalizePortablePath(filePath) {
   return String(filePath || "").replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
-main().catch((error) => {
-  console.error(error.stack || error.message || String(error));
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error.stack || error.message || String(error));
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  _test: {
+    computeFileMetrics,
+    evaluateThresholds,
+    summarizeBenchmarkResults,
+    validateFixture
+  }
+};

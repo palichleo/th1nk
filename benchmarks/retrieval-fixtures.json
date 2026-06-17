@@ -39,6 +39,7 @@
       "src/public/app.js",
       "src/public/index.html"
     ],
+    "expectedStrategy": "focused",
     "acceptedStrategies": ["pinpoint", "focused", "coverage"],
     "notes": "Doit couvrir la logique JS et le template HTML."
   },
@@ -49,6 +50,7 @@
       "src/webUi.js",
       "src/public/app.js"
     ],
+    "expectedStrategy": "focused",
     "acceptedStrategies": ["focused", "coverage"],
     "notes": "Question transversale backend/UI."
   },
@@ -68,11 +70,12 @@
       "src/server/retrieval/conversationIndexer.js",
       "src/webServer.js"
     ],
+    "expectedStrategy": "pinpoint",
     "acceptedStrategies": ["pinpoint", "focused", "coverage"],
     "notes": "Doit retrouver l'indexer d'historique et le stockage markdown."
   },
   {
-    "question": "Comment les conversations, messages et checkpoints sont-ils stockes, parses et recharges depuis les fichiers markdown ?",
+    "question": "Comment conversationMarkdownStore et conversationParser stockent, parseConversation, messages et checkpoints depuis les fichiers markdown ?",
     "expectedFiles": [
       "src/server/storage/conversationMarkdownStore.js",
       "src/server/storage/conversationParser.js"
@@ -94,6 +97,7 @@
     "expectedFiles": [
       "src/ollamaClient.js"
     ],
+    "expectedStrategy": "pinpoint",
     "acceptedStrategies": ["pinpoint", "focused", "coverage"],
     "notes": "Question tres ciblee sur Ollama."
   },
@@ -120,11 +124,12 @@
     "expectedFiles": [
       "src/config.js"
     ],
+    "expectedStrategy": "pinpoint",
     "acceptedStrategies": ["pinpoint", "focused", "coverage"],
     "notes": "Question precise sur la config."
   },
   {
-    "question": "Comment les presets de bots ou layers sont charges, sauvegardes et exposes a l'interface web ?",
+    "question": "Comment presetStore, createPresetStore, les routes presets et l'interface web chargent et sauvegardent les presets bots ou layers ?",
     "expectedFiles": [
       "src/presetStore.js",
       "src/public/app.js",

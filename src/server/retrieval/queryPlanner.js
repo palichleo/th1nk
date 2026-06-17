@@ -76,22 +76,29 @@ function planRetrievalQuery({
     1,
     getMaxFinalTopK(modelSizeClass)
   );
-  const finalTopK = Math.max(0, Math.min(configuredFinalTopK, availableByBudget));
+  const initialFinalTopK = Math.max(0, Math.min(configuredFinalTopK, availableByBudget));
   const specificity = estimateQuerySpecificity(metrics);
   const uncertainty = estimateUncertainty(metrics, specificity);
   const plannedStrategy = chooseStrategy({
-    finalTopK,
+    finalTopK: initialFinalTopK,
     metrics,
     specificity,
     uncertainty
   });
   const mapReduceRecommended = isMapReduceRecommended({
-    finalTopK,
+    finalTopK: initialFinalTopK,
     maxRetrievalTokens,
     metrics,
     strategy: plannedStrategy
   });
   const strategy = plannedStrategy === "map_reduce" ? "coverage" : plannedStrategy;
+  const finalTopK = deriveFinalTopK({
+    configuredFinalTopK,
+    initialFinalTopK,
+    metrics,
+    modelSizeClass,
+    strategy
+  });
   const candidateTopK = deriveCandidateTopK({
     finalTopK,
     layerConfig: normalized,
@@ -137,35 +144,46 @@ function chooseStrategy({ finalTopK, metrics, specificity, uncertainty }) {
   }
 
   if (
-    metrics.candidateCount >= 18 &&
-    metrics.filesCovered >= 8 &&
-    metrics.topScoreGapRatio < 0.12 &&
-    uncertainty >= 0.62
+    metrics.candidateCount >= 24 &&
+    metrics.filesCovered >= 10 &&
+    metrics.effectiveFileCount >= 7 &&
+    metrics.topScoreGapRatio < 0.1 &&
+    uncertainty >= 0.68
   ) {
     return "map_reduce";
   }
 
   if (
-    specificity >= 0.68 &&
     metrics.scoreMax >= 0.18 &&
-    metrics.topScoreGapRatio >= 0.18 &&
-    metrics.dominantFileRatio >= 0.5
+    (
+      metrics.dominantFileRatio >= 0.55 ||
+      metrics.topScoreGapRatio >= 0.2
+    )
   ) {
     return "pinpoint";
   }
 
   if (
-    metrics.filesCovered >= 4 &&
+    metrics.filesCovered <= 5 ||
+    metrics.topTwoFileRatio >= 0.5 ||
+    metrics.effectiveFileCount <= 4.5
+  ) {
+    return "focused";
+  }
+
+  if (
+    metrics.filesCovered >= 6 &&
+    metrics.effectiveFileCount >= 4.5 &&
+    metrics.topThreeFileRatio < 0.72 &&
     (
-      metrics.topScoreGapRatio < 0.16 ||
-      metrics.dominantFileRatio < 0.5 ||
-      uncertainty >= 0.58
+      metrics.topScoreGapRatio < 0.12 ||
+      uncertainty >= 0.66
     )
   ) {
     return "coverage";
   }
 
-  return "focused";
+  return uncertainty >= 0.62 ? "coverage" : "focused";
 }
 
 function estimateQuerySpecificity(metrics) {
@@ -176,14 +194,16 @@ function estimateQuerySpecificity(metrics) {
   const scoreStrength = clamp01(metrics.scoreMax / 0.45);
   const gapStrength = clamp01(metrics.topScoreGapRatio / 0.35);
   const concentrationStrength = clamp01(metrics.dominantFileRatio);
+  const pairConcentrationStrength = clamp01(metrics.topTwoFileRatio);
   const fileSpreadPenalty = clamp01((metrics.filesCovered - 1) / 8);
   const dispersionPenalty = clamp01(metrics.scoreStdDev / Math.max(metrics.scoreMean, 0.01));
 
   return clamp01(
-    (scoreStrength * 0.35) +
-      (gapStrength * 0.28) +
-      (concentrationStrength * 0.22) +
-      ((1 - fileSpreadPenalty) * 0.1) +
+    (scoreStrength * 0.32) +
+      (gapStrength * 0.24) +
+      (concentrationStrength * 0.18) +
+      (pairConcentrationStrength * 0.12) +
+      ((1 - fileSpreadPenalty) * 0.09) +
       ((1 - dispersionPenalty) * 0.05)
   );
 }
@@ -241,6 +261,39 @@ function deriveCandidateTopK({ finalTopK, layerConfig, metrics, strategy }) {
   return clampInteger(layerConfig.candidateTopK, boosted, finalTopK, 80);
 }
 
+function deriveFinalTopK({
+  configuredFinalTopK,
+  initialFinalTopK,
+  metrics,
+  modelSizeClass,
+  strategy
+}) {
+  if (initialFinalTopK <= 0) {
+    return 0;
+  }
+
+  if (strategy === "pinpoint") {
+    const cap = metrics.dominantFileRatio >= 0.55 || metrics.topScoreGapRatio >= 0.28
+      ? 2
+      : 3;
+
+    return Math.max(1, Math.min(initialFinalTopK, cap));
+  }
+
+  if (strategy === "focused") {
+    const modelCap = modelSizeClass === "4b" ? 3 : 4;
+    const concentrationCap = metrics.topTwoFileRatio >= 0.65 || metrics.effectiveFileCount <= 3
+      ? 3
+      : modelCap;
+
+    return Math.max(1, Math.min(initialFinalTopK, concentrationCap, configuredFinalTopK));
+  }
+
+  const coverageCap = modelSizeClass === "4b" ? 5 : configuredFinalTopK;
+
+  return Math.max(1, Math.min(initialFinalTopK, coverageCap));
+}
+
 function deriveMaxChunksPerFile({ finalTopK, layerConfig, strategy }) {
   const configured = Number(layerConfig.maxChunksPerFile);
 
@@ -279,13 +332,21 @@ function normalizeDiagnostics(diagnostics) {
     typeof diagnostics.fileDistribution === "object"
     ? diagnostics.fileDistribution
     : {};
-  const dominantFileCount = Object.values(fileDistribution)
+  const fileCounts = Object.values(fileDistribution)
     .map((value) => normalizeNonNegativeInteger(value, 0))
-    .reduce((highest, value) => Math.max(highest, value), 0);
+    .filter((value) => value > 0)
+    .sort((left, right) => right - left);
+  const dominantFileCount = fileCounts[0] || 0;
+  const topTwoFileCount = fileCounts.slice(0, 2)
+    .reduce((total, value) => total + value, 0);
+  const topThreeFileCount = fileCounts.slice(0, 3)
+    .reduce((total, value) => total + value, 0);
+  const effectiveFileCount = estimateEffectiveFileCount(fileCounts);
 
   return {
     candidateCount,
     dominantFileRatio: candidateCount > 0 ? dominantFileCount / candidateCount : 0,
+    effectiveFileCount,
     estimatedCandidateTokens: normalizeNonNegativeInteger(
       diagnostics.estimatedCandidateTokens,
       0
@@ -295,9 +356,26 @@ function normalizeDiagnostics(diagnostics) {
     scoreMax,
     scoreMean,
     scoreStdDev: normalizeNumber(diagnostics.scoreStdDev, 0),
+    topThreeFileRatio: candidateCount > 0 ? topThreeFileCount / candidateCount : 0,
+    topTwoFileRatio: candidateCount > 0 ? topTwoFileCount / candidateCount : 0,
     topScoreGap,
     topScoreGapRatio: scoreMax > 0 ? topScoreGap / scoreMax : 0
   };
+}
+
+function estimateEffectiveFileCount(fileCounts) {
+  const total = fileCounts.reduce((sum, value) => sum + value, 0);
+
+  if (total <= 0) {
+    return 0;
+  }
+
+  const concentration = fileCounts.reduce((sum, value) => {
+    const share = value / total;
+    return sum + (share * share);
+  }, 0);
+
+  return concentration > 0 ? 1 / concentration : 0;
 }
 
 function buildPlanReason({

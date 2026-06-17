@@ -118,6 +118,37 @@ test("planRetrievalQuery chooses coverage for dispersed results", () => {
   assert.ok(plan.maxChunksPerFile <= 2);
 });
 
+test("planRetrievalQuery avoids coverage when one dominant file is enough", () => {
+  const plan = planRetrievalQuery({
+    budget: smallBudget,
+    candidateDiagnostics: {
+      candidateCount: 14,
+      estimatedCandidateTokens: 1400,
+      fileDistribution: {
+        "dominant.js": 7,
+        "nearby.js": 3,
+        "other-a.js": 1,
+        "other-b.js": 1,
+        "other-c.js": 1,
+        "other-d.js": 1
+      },
+      filesCovered: 6,
+      scoreMax: 0.36,
+      scoreMean: 0.14,
+      scoreStdDev: 0.08,
+      topScoreGap: 0.09
+    },
+    layerConfig: {
+      chunkSize: 900,
+      topK: 5
+    },
+    query: "dominant request"
+  });
+
+  assert.notEqual(plan.strategy, "coverage");
+  assert.ok(plan.finalTopK <= 3);
+});
+
 test("planRetrievalQuery documents map_reduce fallback as coverage", () => {
   const plan = planRetrievalQuery({
     budget: {
