@@ -1,7 +1,7 @@
 {
   "name": "th1nk",
   "version": "1.0.0",
-  "description": "",
+  "description": "Débat local entre plusieurs petits modèles Ollama, avec un arbitre",
   "main": "src/main.js",
   "scripts": {
     "start": "node src/main.js",

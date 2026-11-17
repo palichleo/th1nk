@@ -1,5 +1,7 @@
 # Audit du projet th1nk
 
+> Audit realise le 17 juin 2026. Depuis, le dossier `sandbox` a ete supprime et les conversations de `data/conversations` ne sont plus versionnees : les sections qui les citent decrivent l'etat de cette date.
+
 Ce document decrit le fonctionnement reel observe dans le code du projet. Il se base sur l'arbre actif `src`, qui est celui lance par `package.json`. Le dossier `sandbox` existe aussi, mais il n'est pas utilise par les scripts npm actuels.
 
 ## Resume fonctionnel
@@ -82,7 +84,7 @@ Le stockage principal est en Markdown dans `data/conversations`. Les presets et 
 
 | Fichier ou dossier | Utilite |
 | --- | --- |
-| `.th1nk/presets/layers/66eacb033100ee67bc3229beca152bcb4e8089bdf3255160b778452b63a8a358.json` | Preset utilisateur de layer retrieval nomme `Contexte documentaire`, pointant vers `F:\Programmation\antiafk`. |
+| `.th1nk/presets/layers/66eacb033100ee67bc3229beca152bcb4e8089bdf3255160b778452b63a8a358.json` | Preset utilisateur de layer retrieval nomme `Contexte documentaire`, pointant vers un dossier local de l'utilisateur. |
 | `.th1nk/vector-index/*.json` | Index retrieval persistants generes automatiquement. Ce sont des caches, pas du code source. |
 | `data/conversations/conv-20260608-135321-51251d57.md` | Conversation sauvegardee. |
 | `data/conversations/conv-20260614-163521-6a88d145.md` | Conversation sauvegardee recente. |
