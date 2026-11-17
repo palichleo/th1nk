@@ -1,6 +1,6 @@
 # th1nk
 
-Application locale où plusieurs petits modèles de langage débattent d'une question, puis un
+Application locale où plusieurs petits modèles de langage débattent d'un problème (de code), puis un
 arbitre synthétise la réponse. Tout tourne sur la machine, avec Ollama.
 
 La question de départ : sur un même ordinateur, plusieurs petits agents arbitrés arrivent-ils à de
